@@ -1,0 +1,87 @@
+# BrainBoot — Antigravity Project Guide
+
+## Overview
+**BrainBoot** (`com.mstrtop.brainboot`) is a native Android anti-oversleeping alarm clock written in Kotlin using Jetpack Compose and Material 3 (no XML layouts), targeting **Android 15 (API 35)** with **minSdk 29** and optimized for **Samsung One UI** lock screens and battery management.
+
+---
+
+## Architecture
+
+### Data & Persistence (`Room` + `KSP`)
+- `data/model/AlarmEntity.kt`: Stores alarm schedule (`hour`, `minute`, 7-bit `repeatDaysMask`), `puzzleChain` (1–4 puzzles), `randomizePuzzles`, `difficulty`, and optional `targetBarcodeId`.
+- `data/model/RegisteredBarcodeEntity.kt`: Stores registered household barcodes/QR codes scanned via CameraX + ML Kit.
+- `data/db/BrainBootDatabase.kt`, `AlarmDao.kt`, `RegisteredBarcodeDao.kt`, `BrainBootConverters.kt`: Room database compiled via KSP (`com.google.devtools.ksp`), never legacy `kapt`.
+- `data/repository/BrainBootRepository.kt`: Keeps Room persistence and `AlarmScheduler` synchronized.
+
+### Exact Alarm Scheduling & Reboot Resilience
+- `alarm/AlarmScheduler.kt`: Schedules exact wake-up triggers via `AlarmManager.setAlarmClock()` to bypass Doze mode and integrate cleanly with One UI lock screens. Also provides `scheduleTestAlarm()` for the 5-second immediate test flow.
+- `alarm/AlarmReceiver.kt`: BroadcastReceiver that acquires a brief handoff wake lock, starts `AlarmForegroundService` via `startForegroundService()`, and reschedules repeating alarms (or disables one-shot alarms).
+- `alarm/BootReceiver.kt`: Listens for `BOOT_COMPLETED`, `LOCKED_BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, `TIME_SET`, `TIMEZONE_CHANGED`, and `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` to automatically reschedule all enabled Room alarms.
+
+### Lock-Screen Wake & Anti-Cheat Engine
+- `alarm/AlarmForegroundService.kt`: High-priority `mediaPlayback` foreground service holding a `PARTIAL_WAKE_LOCK`, looping `RingtoneManager.TYPE_ALARM` (with `res/raw/fallback_alarm_tone.wav` fallback) strictly on `AudioAttributes.USAGE_ALARM`, plus continuous `USAGE_ALARM` waveform vibration.
+- `alarm/AlarmTriggerActivity.kt`: Lock-screen Compose activity configured with `setShowWhenLocked(true)`, `setTurnScreenOn(true)`, `FLAG_KEEP_SCREEN_ON`, and a `PRIORITY_MAX` full-screen intent notification.
+  - **Back gesture/button disabled** via `OnBackPressedCallback`.
+  - **Volume/Mute hardware keys blocked** via `dispatchKeyEvent`, `onKeyDown`, and `onKeyUp`.
+  - **Home/Recents anti-cheat**: `onPause`/`onUserLeaveHint` + service watchdog immediately re-trigger the full-screen intent notification and bring `AlarmTriggerActivity` back to the front until every puzzle in the chain is solved.
+
+### Modular Puzzle Dismissal Engine (`ui/puzzles/`)
+- **6 Difficulty Tiers**: `Easy`, `Medium`, `Hard`, `Expert`, `Brutal`, and `Nightmare` (`data/model/Difficulty.kt`), with universal failure escalation (`ActiveAlarmState.recordMistake()` steps up the effective tier and adds overflow complexity even past `Nightmare` across the active retry and remaining puzzle chain).
+- `PuzzleChainHostScreen.kt`: Lock-screen host displaying live time, live escalated difficulty badge, chain progress pills (1–4 puzzles), anti-cheat badge, and **Debug Controls** (`Skip Puzzle` / `Stop Alarm`) visible only when `BuildConfig.DEBUG` is true.
+- `EscalatingMathPuzzleScreen.kt`: Multi-step arithmetic (scaling up to squared multi-term equations on `Expert`/`Brutal`/`Nightmare`) with lock-screen numpad; wrong answers reset progress and escalate complexity.
+- `MemoryGridPuzzleScreen.kt`: 3×3 (`Easy`/`Medium`), 4×4 (`Hard`/`Expert`), or 5×5 (`Brutal`/`Nightmare`) Simon Says tile sequence puzzle with faster flash timings and failure escalation.
+- `TypingScramblePuzzleScreen.kt`: Case-sensitive alphanumeric typing (6→18+ chars, symbols on `Expert+`, clipboard paste disabled) or dictionary word scramble (no hints on `Brutal+`) with progress reset and failure escalation.
+- `BarcodeHybridPuzzleScreen.kt` + `BarcodeCameraScanner.kt`: CameraX + ML Kit barcode/QR scanner matching registered household items, unlocking 1–3+ post-scan math checks (escalating on wrong scans or wrong math answers), plus a tier-scaled emergency failsafe (5 Hard up to 8 Nightmare Math problems).
+
+### UI & Onboarding (`ui/`)
+- `ui/screens/HomeScreen.kt`: Saved alarms list, puzzle chain badges, toggle switches, FAB, and **"Test Alarm Now (5s)"** button.
+- `ui/components/PermissionOnboardingCard.kt`: Live status card checking `POST_NOTIFICATIONS`, Exact Alarm, Full-Screen Intent, Camera, and Battery Optimization exemption with direct Settings intents.
+- `ui/screens/AlarmEditorScreen.kt`: Material 3 `TimePicker`, day selector, difficulty segmented buttons, and 1–4 puzzle chain builder (with Randomize mode).
+- `ui/screens/BarcodeSettingsScreen.kt`: CameraX + ML Kit flow to scan and save household barcodes/QR codes.
+
+---
+
+## SDK & Build Commands
+
+### `local.properties`
+Ensure `local.properties` points to a writable Android SDK containing `platforms;android-35`, `build-tools;35.0.0`, and `platform-tools` (defaulting to `$ANDROID_HOME` or `/opt/android-sdk` if populated, or `~/Android/Sdk`):
+```properties
+sdk.dir=/home/mstrtop/Android/Sdk
+```
+
+### Build Debug APK
+```bash
+./gradlew assembleDebug
+```
+Output APK: `app/build/outputs/apk/debug/app-debug.apk`
+
+### Run Unit Tests
+```bash
+./gradlew testDebugUnitTest
+```
+
+### Clean Build
+```bash
+./gradlew clean assembleDebug
+```
+
+---
+
+## ADB Deployment & Testing Workflow
+
+1. Verify device connection:
+   ```bash
+   adb devices
+   ```
+2. Install / update the debug APK:
+   ```bash
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+3. Launch BrainBoot on the connected device:
+   ```bash
+   adb shell am start -n com.mstrtop.brainboot/.MainActivity
+   ```
+4. Test lock-screen wake & anti-cheat immediately:
+   - Grant the 5 permissions in the home screen onboarding card.
+   - Tap **"Test Alarm Now (5s)"** and lock the phone screen (`adb shell input keyevent KEYCODE_POWER`).
+   - Verify the screen wakes over the lock screen with `USAGE_ALARM` audio, continuous vibration, blocked volume/back keys, and puzzle dismissal.

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">BrainBoot</string>
+    <string name="alarm_channel_name">BrainBoot Alarms</string>
+    <string name="alarm_channel_description">High-priority alarm alerts that wake the screen and require puzzle dismissal</string>
+</resources>
